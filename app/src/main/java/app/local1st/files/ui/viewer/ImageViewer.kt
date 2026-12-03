@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -75,6 +74,7 @@ import app.local1st.files.core.fs.XEntry
 import app.local1st.files.di.Graph
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -83,7 +83,6 @@ private const val MAX_SCALE = 6f
 private const val DOUBLE_TAP_SCALE = 2.5f
 /** Two taps closer together than this count as a double tap. */
 private const val DOUBLE_TAP_MS = 900L
-
 /** Once a pinch brings the picture this close to fit, it snaps back to fit. */
 private const val SNAP_TO_FIT = 1.15f
 
@@ -212,6 +211,15 @@ private fun ZoomableImagePage(
 ) {
     var scale by remember { mutableFloatStateOf(MIN_SCALE) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var pendingTap by remember { mutableStateOf(0L) }
+
+    // A single tap shows or hides the bars, but only once it is clear no second tap follows.
+    LaunchedEffect(pendingTap) {
+        if (pendingTap == 0L) return@LaunchedEffect
+        delay(DOUBLE_TAP_MS)
+        onToggleBars()
+        pendingTap = 0L
+    }
 
     LaunchedEffect(isSettled) {
         if (!isSettled && scale != MIN_SCALE) {
@@ -222,7 +230,10 @@ private fun ZoomableImagePage(
     }
 
     fun applyTransform(newScaleRaw: Float, centroid: Offset, pan: Offset, containerSize: IntSize) {
-        val newScale = newScaleRaw.coerceIn(MIN_SCALE, MAX_SCALE)
+        val clamped = newScaleRaw.coerceIn(MIN_SCALE, MAX_SCALE)
+        // Just above fit is neither readable nor swipeable, and the pager stays locked
+        // until the scale is exactly fit, so anything near it snaps back to fit.
+        val newScale = if (clamped < SNAP_TO_FIT) MIN_SCALE else clamped
         // graphicsLayer scales around the center; keep the content point under the
         // gesture centroid fixed while scaling, then clamp panning to the content edges.
         val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
@@ -240,38 +251,57 @@ private fun ZoomableImagePage(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onToggleBars() },
-                    onDoubleTap = { tap ->
-                        if (scale > MIN_SCALE) {
-                            scale = MIN_SCALE
-                            offset = Offset.Zero
-                            onZoomChanged(false)
-                        } else {
-                            applyTransform(DOUBLE_TAP_SCALE, tap, Offset.Zero, size)
-                        }
-                    },
-                )
-            }
-            .pointerInput(Unit) {
-                // detectTransformGestures would consume one-finger pans and kill pager
-                // swipes at scale 1, so transforms are detected manually and consumed
-                // only while pinching or already zoomed.
+                // One handler for taps, double taps, pinching and panning, so that none of
+                // them can cancel another. Nothing is consumed while the picture is at fit
+                // and still, which is what lets the pager swipe and the taps land.
+                var lastTapUp = 0L
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var drag = Offset.Zero
+                    var moved = false
+                    var pointers = 1
+                    var upTime = down.uptimeMillis
+                    while (true) {
                         val event = awaitPointerEvent()
+                        val pressed = event.changes.count { it.pressed }
+                        if (pressed == 0) {
+                            upTime = event.changes.firstOrNull()?.uptimeMillis ?: upTime
+                            break
+                        }
+                        pointers = maxOf(pointers, pressed)
                         val zoomChange = event.calculateZoom()
-                        if (zoomChange != 1f || scale > MIN_SCALE) {
-                            val centroid = event.calculateCentroid()
+                        val pan = event.calculatePan()
+                        drag += pan
+                        if (zoomChange != 1f || drag.getDistance() > viewConfiguration.touchSlop) {
+                            moved = true
+                        }
+                        if (zoomChange != 1f || (scale > MIN_SCALE && moved)) {
+                            val centroid = event.calculateCentroid(useCurrent = true)
                             if (centroid.isSpecified) {
-                                applyTransform(scale * zoomChange, centroid, event.calculatePan(), size)
+                                applyTransform(scale * zoomChange, centroid, pan, size)
                                 event.changes.forEach { change ->
                                     if (change.positionChanged()) change.consume()
                                 }
                             }
                         }
-                    } while (event.changes.any { it.pressed })
+                    }
+                    val isTap = !moved && pointers == 1 && upTime - down.uptimeMillis < 250L
+                    if (isTap) {
+                        if (lastTapUp != 0L && down.uptimeMillis - lastTapUp < DOUBLE_TAP_MS) {
+                            lastTapUp = 0L
+                            pendingTap = 0L
+                            if (scale > MIN_SCALE) {
+                                scale = MIN_SCALE
+                                offset = Offset.Zero
+                                onZoomChanged(false)
+                            } else {
+                                applyTransform(DOUBLE_TAP_SCALE, down.position, Offset.Zero, size)
+                            }
+                        } else {
+                            lastTapUp = upTime
+                            pendingTap = upTime
+                        }
+                    }
                 }
             },
         contentAlignment = Alignment.Center,
