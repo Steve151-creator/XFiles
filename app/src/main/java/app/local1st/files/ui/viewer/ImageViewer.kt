@@ -81,6 +81,11 @@ import kotlinx.coroutines.withContext
 private const val MIN_SCALE = 1f
 private const val MAX_SCALE = 6f
 private const val DOUBLE_TAP_SCALE = 2.5f
+/** Two taps closer together than this count as a double tap. */
+private const val DOUBLE_TAP_MS = 900L
+
+/** Once a pinch brings the picture this close to fit, it snaps back to fit. */
+private const val SNAP_TO_FIT = 1.15f
 
 /** Upper bound for buffering an archive-embedded image fully into memory. */
 private const val MAX_IMAGE_BYTES = 64L * 1024 * 1024
