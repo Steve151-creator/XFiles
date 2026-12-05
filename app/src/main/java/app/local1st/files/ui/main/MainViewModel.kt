@@ -870,7 +870,21 @@ class MainViewModel : ViewModel() {
 
     // ---- file operations ----
 
-    /** Copies or moves the active pane's selection directly into the other pane's folder. */
+    /**
+     * Copies or moves an explicit set of entries into a folder the user picked, with neither
+     * pane involved. This is the search screen's copy and move: those files come from all over
+     * and both panes are elsewhere, so "the other pane" is not a destination.
+     */
+    fun copyToFolder(sources: List<XEntry>, destDir: XEntry, move: Boolean) {
+        if (sources.isEmpty()) return
+        if (move && !sources.all(::canMoveSource)) {
+            val blocked = sources.first { !canMoveSource(it) }
+            snackbar.tryEmit(text(R.string.cannot_write, blocked.name))
+            return
+        }
+        val dest = validDestinationOrNotify(destDir) ?: return
+        Graph.opEngine.submit(FileOp.Copy(sources, dest, move))
+    }/** Copies or moves the active pane's selection directly into the other pane's folder. */
     fun copySelection(move: Boolean, sources: List<XEntry> = activeCtrl.selectionEntries()) {
         if (sources.isEmpty()) return
         if (move && !sources.all(::canMoveSource)) {
