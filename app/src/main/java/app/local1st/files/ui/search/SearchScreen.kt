@@ -692,6 +692,7 @@ private suspend fun listChildFolders(dir: XEntry): List<XEntry>? = withContext(D
 }
 
 /** Browse to the folder a copy or move should land in. Neither pane is involved. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun DestinationPickerDialog(
     sources: List<XEntry>,
